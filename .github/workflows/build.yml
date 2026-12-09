@@ -18,25 +18,48 @@ jobs:
 
       - name: Préparer le projet
         run: |
-          # Si l'application est à la racine (sans dossier www), on la range dans www
-          if [ ! -d www ]; then
-            if [ -f index.html ]; then
-              mkdir www
-              for f in index.html manifest.webmanifest sw.js icon.svg icon-192.png icon-512.png; do
-                if [ -f "$f" ]; then cp "$f" www/; fi
-              done
+          echo "Contenu du depot (3 niveaux) :"
+          find . -maxdepth 3 -not -path './.git/*' -not -path './.git' -not -path './node_modules/*' | sort | head -60
+
+          # 1) Un zip du projet a ete envoye tel quel : on le decompresse
+          if [ ! -f www/index.html ] && [ ! -f index.html ]; then
+            for z in *.zip; do
+              if [ -f "$z" ]; then
+                echo "Decompression de $z"
+                mkdir -p _unzipped
+                unzip -q -o "$z" -d _unzipped
+              fi
+            done
+          fi
+
+          # 2) Chercher index.html : racine, www/ ou n'importe quel sous-dossier
+          if [ ! -f www/index.html ]; then
+            src=$(find . -name index.html -not -path './node_modules/*' -not -path './android/*' -not -path './.git/*' -not -path './www/*' -print -quit)
+            if [ -n "$src" ]; then
+              dir=$(dirname "$src")
+              echo "Application trouvee dans : $dir"
+              mkdir -p www
+              if [ "$dir" = "." ]; then
+                for f in index.html manifest.webmanifest sw.js icon.svg icon-192.png icon-512.png; do
+                  if [ -f "$f" ]; then cp "$f" www/; fi
+                done
+              else
+                cp -r "$dir"/. www/
+              fi
             fi
           fi
+
           if [ ! -f www/index.html ]; then
-            echo "ERREUR : il manque www/index.html (ou index.html a la racine du depot)."
+            echo "ERREUR : aucun index.html trouve dans le depot. Envoie index.html (ou le dossier www) sur GitHub."
             exit 1
           fi
-          # Fichiers de configuration crees automatiquement s'ils sont absents
+
+          # 3) Fichiers de configuration crees automatiquement s'ils sont absents
           if [ ! -f package.json ]; then
             cat > package.json <<'JSON'
           {
             "name": "carnet-observation",
-            "version": "3.0.0",
+            "version": "5.0.0",
             "private": true,
             "dependencies": {
               "@capacitor/android": "^7.0.0",
