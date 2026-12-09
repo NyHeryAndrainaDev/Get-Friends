@@ -110,7 +110,18 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          # Maven Central limite parfois les telechargements (erreur 429) : on reessaie.
+          # Ce qui a deja ete telecharge est conserve, chaque essai va donc plus loin.
+          for i in 1 2 3 4; do
+            echo "Tentative $i sur 4"
+            if ./gradlew assembleDebug --no-daemon; then
+              exit 0
+            fi
+            echo "Echec. Nouvelle tentative dans $((i * 45)) secondes."
+            sleep $((i * 45))
+          done
+          echo "ERREUR : la compilation a echoue 4 fois."
+          exit 1
 
       - name: Publier l'APK
         uses: actions/upload-artifact@v4
