@@ -59,11 +59,12 @@ jobs:
             cat > package.json <<'JSON'
           {
             "name": "carnet-observation",
-            "version": "5.0.0",
+            "version": "7.0.0",
             "private": true,
             "dependencies": {
               "@capacitor/android": "^7.0.0",
-              "@capacitor/core": "^7.0.0"
+              "@capacitor/core": "^7.0.0",
+              "@capacitor/local-notifications": "^7.0.0"
             },
             "devDependencies": {
               "@capacitor/cli": "^7.0.0"
@@ -106,26 +107,80 @@ jobs:
       - name: Accepter les licences Android SDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - name: Compiler l'APK (debug)
+      - name: Personnaliser Android (icône, rappels, numéro de version)
+        run: |
+          # Icône personnalisée
+          if [ -d android-res ]; then
+            cp -r android-res/. android/app/src/main/res/
+            echo "Icone personnalisee copiee."
+          else
+            echo "Pas de dossier android-res : icone par defaut."
+          fi
+
+          # Autorisation de notifications (Android 13 et plus)
+          MF=android/app/src/main/AndroidManifest.xml
+          if ! grep -q "POST_NOTIFICATIONS" "$MF"; then
+            sed -i 's#</manifest>#    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n</manifest>#' "$MF"
+          fi
+          grep -n "POST_NOTIFICATIONS" "$MF" || echo "ATTENTION : permission de notifications non ajoutee."
+
+          # Numero de version : doit augmenter a chaque compilation pour installer par-dessus l'ancienne
+          GR=android/app/build.gradle
+          sed -i "s/versionCode [0-9][0-9]*/versionCode ${GITHUB_RUN_NUMBER}/" "$GR"
+          sed -i "s/versionName \"[^\"]*\"/versionName \"7.${GITHUB_RUN_NUMBER}\"/" "$GR"
+          grep -n "versionCode\|versionName" "$GR" || echo "ATTENTION : numero de version non modifie."
+
+      - name: Compiler l'APK
         working-directory: android
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ]; then
+            MODE=release
+            TASK=assembleRelease
+            echo "Cle de signature trouvee : APK signe (mises a jour possibles)."
+          else
+            MODE=debug
+            TASK=assembleDebug
+            echo "ATTENTION : pas de cle de signature (secrets absents). APK debug : il ne pourra PAS se mettre a jour par-dessus une autre version."
+          fi
+
           # Maven Central limite parfois les telechargements (erreur 429) : on reessaie.
-          # Ce qui a deja ete telecharge est conserve, chaque essai va donc plus loin.
+          ok=0
           for i in 1 2 3 4; do
             echo "Tentative $i sur 4"
-            if ./gradlew assembleDebug --no-daemon; then
-              exit 0
-            fi
+            if ./gradlew $TASK --no-daemon; then ok=1; break; fi
             echo "Echec. Nouvelle tentative dans $((i * 45)) secondes."
             sleep $((i * 45))
           done
-          echo "ERREUR : la compilation a echoue 4 fois."
-          exit 1
+          if [ "$ok" != "1" ]; then echo "ERREUR : la compilation a echoue 4 fois."; exit 1; fi
+
+          mkdir -p ../apk-out
+          if [ "$MODE" = "release" ]; then
+            BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+            echo "Build-tools : $BT"
+            UNSIGNED=$(find app/build/outputs/apk/release -name '*.apk' -print -quit)
+            if [ -z "$UNSIGNED" ]; then echo "ERREUR : APK release introuvable."; exit 1; fi
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            "$BT/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" \
+              --ks-key-alias "$KS_ALIAS" \
+              --ks-pass env:KS_PASS --key-pass env:KEY_PASS \
+              --out ../apk-out/carnet-observation-signe.apk "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" verify --print-certs ../apk-out/carnet-observation-signe.apk | head -5
+            rm -f "$RUNNER_TEMP/release.jks"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk ../apk-out/carnet-observation-debug.apk
+          fi
+          ls -la ../apk-out
 
       - name: Publier l'APK
         uses: actions/upload-artifact@v4
         with:
           name: carnet-observation-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: apk-out/*.apk
           if-no-files-found: error
